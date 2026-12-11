@@ -1,18 +1,14 @@
-# Performance–Efficiency Trade-offs of Compact CNNs and Knowledge Distillation for Immunohistochemistry Tissue Classification
+# Performance–Efficiency Trade-offs of Compact CNNs Trained with Knowledge Distillation for Tissue Classification in Immunohistochemistry Images
 
 [![MIHIC dataset DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.10065510.svg)](https://doi.org/10.5281/zenodo.10065510)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/Code%20license-MIT-green.svg)](LICENSE)
 
-Reproducibility code for:
-
-**“Performance–Efficiency Trade-offs of Compact CNNs and Knowledge Distillation for Immunohistochemistry Tissue Classification.”**
-
-This repository is intentionally **code-first**. It does not redistribute MIHIC images, trained checkpoints, or archived result tables. Users download the public MIHIC dataset from its official Zenodo record and run the complete experiment locally.
+This repository is intentionally **code-first**. It does not redistribute MIHIC images, trained checkpoints, or archived result tables. Download the public MIHIC dataset from its Zenodo record and run the workflows below.
 
 ## What the workflow reproduces
 
-The pipeline evaluates:
+The original workflow in step 3 evaluates:
 
 - Nano, Tiny, and Small compact CNNs;
 - single-scale and mixed-kernel depthwise processing;
@@ -24,6 +20,8 @@ The pipeline evaluates:
 - temperature scaling;
 - CPU/GPU model-only efficiency measurements;
 - final tables, figures, and machine-readable reports.
+
+The revision adds two ImageNet-pretrained baselines (six additional training runs), paired supplemental reports, and FP32–INT8 CPU checks in ONNX Runtime and OpenVINO. See [step 6](#6-reproduce-the-revision-analyses).
 
 ## Repository files
 
@@ -42,6 +40,13 @@ MIHIC_INT8_ThreeSeeds.ipynb
 docs/
     DATASET_SETUP.md
     REPRODUCIBILITY.md
+
+revision/
+    __init__.py
+    report.py
+    ort_profile.py
+    openvino_benchmark.py
+    ptq.py
 ```
 
 ## 1. Download MIHIC
@@ -85,9 +90,9 @@ Install the remaining packages:
 python -m pip install -r requirements.txt
 ```
 
-## 3. Run the complete experiment
+## 3. Run the original 57-run experiment
 
-One command runs the full reproducibility workflow:
+Run the primary training, evaluation, and reporting workflow from the repository root:
 
 ```bash
 python reproduce_mihic.py \
@@ -145,6 +150,61 @@ Open [MIHIC_INT8_ThreeSeeds.ipynb](MIHIC_INT8_ThreeSeeds.ipynb). Set `DATA_ROOT`
 
 Run the notebook cell to generate `PTQ_Table_FP32_INT8.csv` (Table 6) and `PTQ_Figure_FP32_INT8.png` / `.pdf` (Figure 6). Each run writes to a timestamped subdirectory of `outputs/MIHIC_INT8/`. The results ZIP contains the table, figures, per-seed metrics, and experiment settings. See [the INT8 protocol](docs/REPRODUCIBILITY.md#post-training-int8-quantization).
 
+## 6. Reproduce the revision analyses
+
+### ImageNet-pretrained comparisons and supplementary classification results
+
+Use a separate output directory for the two fine-tuned baselines. Both use ImageNet-1K V1 weights from torchvision and a new seven-class classifier. They use the same three seeds, validation-based checkpoint selection, and deterministic preprocessing as the original study. The initial learning rate is `3e-4` for the pretrained runs and `1e-3` for the original from-scratch versions.
+
+```bash
+python reproduce_mihic.py --pretrained-baselines \
+    --data-root /path/to/MIHIC \
+    --output-root outputs/pretrained_baselines
+
+python -m revision.report \
+    --run-root MIHIC_reproduction_output \
+    --pretrained-root outputs/pretrained_baselines \
+    --output-root outputs/revision_reports
+```
+
+The report command reads completed outputs from steps 3 and 6. Point the two root options to existing runs if you already have both. The command uses per-seed test and validation CSVs, epoch histories, the seed-42 efficiency CSV, and saved predictions for the teacher and Small single + KD. If all six corresponding confusion-count CSVs are already available, those can also supply the class and confusion reports.
+
+### CPU profiling, prediction agreement, and runtime comparison
+
+Use the unpacked run directory printed by the step 5 notebook. It should contain `ptq_by_seed.csv` and both ONNX files under `seed_<seed>/` for each seed. The result archive from the notebook contains reports, while the ONNX files stay in the local run directory.
+
+```bash
+python -m revision.ort_profile \
+    --data-root /path/to/MIHIC \
+    --run-root MIHIC_reproduction_output \
+    --ptq-root /path/to/three_seeds_run \
+    --output-root outputs/revision_reports
+
+python -m pip install openvino==2026.5.1
+
+python -m revision.openvino_benchmark \
+    --data-root /path/to/MIHIC \
+    --ptq-root /path/to/three_seeds_run \
+    --profile-root /path/to/ort_profile_run \
+    --output-root outputs/revision_reports
+```
+
+Replace `/path/to/ort_profile_run` with the timestamped directory printed by `revision.ort_profile`. The two commands share the same six ONNX files and the same 1,024 held-out patches. The OpenVINO command checks model file hashes and the sample manifest against the preceding run. A CUDA GPU is needed to reproduce the additional CUDA FP32 and FP16-autocast comparisons in Table S8. The ORT and OpenVINO latency measurements use the CPU.
+
+| Output in the revised paper | Source |
+| --- | --- |
+| Tables S1–S4 | Original test metrics and paired KD/kernel differences from `revision.report` |
+| Table S5 | Additional ImageNet baselines and paired comparisons from `revision.report` |
+| Table S6 and Figure S1 | Validation-selected and completed epochs, and seed-42 learning curves from `revision.report` |
+| Table S7 and Figure S2 | Seed-42 measured efficiency and three-seed Macro-F1 from `revision.report` |
+| Table S8 | Prediction agreement and full-test FP32 Macro-F1 comparison from `revision.ort_profile` |
+| Table S9 and Figure S3 | ORT wall-clock timing and operator-time breakdown from `revision.ort_profile` |
+| Table S10 and Figure S4 | Per-class test performance and correct/incorrect counts from `revision.report` |
+| Table S11 and Figure S5 | Paired confusion counts, rates, and matrices from `revision.report` |
+| Table S12 | Per-seed latency, matched runtime ratios, prediction agreement, and OpenVINO execution types from `revision.openvino_benchmark` |
+
+See the [revision protocols](docs/REPRODUCIBILITY.md#revision-analyses) for measurement settings and interpretation.
+
 ## Fixed paper settings
 
 ```text
@@ -201,7 +261,8 @@ Seven additional reference/comparator configurations are evaluated:
 In total:
 
 ```text
-19 configurations × 3 seeds = 57 training runs
+19 configurations × 3 seeds = 57 original training runs
+2 additional ImageNet configurations × 3 seeds = 6 revision runs
 ```
 
 ## Knowledge distillation
@@ -293,7 +354,7 @@ The MIHIC dataset is publicly available via Zenodo:
 
 https://doi.org/10.5281/zenodo.10065510
 
-This repository contains the code, experimental configuration, and reproducibility workflow required to regenerate the analyses reported in the study.
+This repository contains the workflows for the original study and the revision analyses described in steps 3, 5, and 6. The supplementary tables and figures report the results obtained for the manuscript.
 
 The MIHIC image data are not redistributed by this repository.
 

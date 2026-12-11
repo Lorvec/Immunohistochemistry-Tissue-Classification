@@ -36,6 +36,7 @@ FAMILY_NAMES = [f'{sz}_{"single" if scale=="single" else "multi"}_{kd}'
                 for kd in ('noKD','KD')]
 COMPARATORS = ['teacher','repvit','mobilenetv4','shvit','efficientnetb0','mobilenetv3','tinycnn']
 FULL_REGISTRY = COMPARATORS + FAMILY_NAMES
+PRETRAINED_BASELINES = ['efficientnetb0_imagenet', 'mobilenetv3_small_imagenet']
 PILOT_REGISTRY = ['teacher','nano_single_noKD','nano_single_KD',
                   'tiny_single_noKD','tiny_single_KD','small_single_noKD','small_single_KD',
                   'repvit','mobilenetv4']
@@ -201,15 +202,20 @@ def make_model(name, pretrained=True):
         m.classifier[2]=nn.Linear(m.classifier[2].in_features,N_CLASSES)
         return m,True
     if name=='tinycnn': return TinyCNNControl(),False
+    if name in ('efficientnetb0', 'mobilenetv3', *PRETRAINED_BASELINES):
+        from torchvision.models import (efficientnet_b0, EfficientNet_B0_Weights,
+                                        mobilenet_v3_small, MobileNet_V3_Small_Weights)
+        use_weights = pretrained and name in PRETRAINED_BASELINES
+        if name in ('efficientnetb0', 'efficientnetb0_imagenet'):
+            weights = EfficientNet_B0_Weights.IMAGENET1K_V1 if use_weights else None
+            m = efficientnet_b0(weights=weights)
+            m.classifier[1] = nn.Linear(m.classifier[1].in_features, N_CLASSES)
+        else:
+            weights = MobileNet_V3_Small_Weights.IMAGENET1K_V1 if use_weights else None
+            m = mobilenet_v3_small(weights=weights)
+            m.classifier[3] = nn.Linear(m.classifier[3].in_features, N_CLASSES)
+        return m, use_weights
     if name in COMPARATORS:
-        if name in ('efficientnetb0','mobilenetv3'):
-            from torchvision.models import (efficientnet_b0, EfficientNet_B0_Weights,
-                                            mobilenet_v3_small, MobileNet_V3_Small_Weights)
-            if name=='efficientnetb0':
-                m=efficientnet_b0(weights=None); m.classifier[1]=nn.Linear(m.classifier[1].in_features,N_CLASSES)
-            else:
-                m=mobilenet_v3_small(weights=None); m.classifier[3]=nn.Linear(m.classifier[3].in_features,N_CLASSES)
-            return m,False
         import timm
         names={'repvit':'repvit_m0_9.dist_450e_in1k',
                'mobilenetv4':'mobilenetv4_conv_small.e1200_r224_in1k',
@@ -469,7 +475,8 @@ def train_one(name,seed,root,out,args,train,val,worker_kw,device,cache=None):
         if device.type=='cuda':torch.cuda.empty_cache()
 
 
-def registry(phase):return PILOT_REGISTRY if phase=='pilot' else FULL_REGISTRY
+def registry(phase):
+    return {'pilot': PILOT_REGISTRY, 'full': FULL_REGISTRY, 'pretrained': PRETRAINED_BASELINES}[phase]
 
 
 def build_protocol(args,root,out):
@@ -530,11 +537,12 @@ def gather_summary(out):
 
 def eval_test(args,root,out):
     protocol=json.loads((out/'protocol.json').read_text())
-    if protocol['phase']!='full':raise RuntimeError('Test evaluation is allowed only for completed FULL phase')
-    expected={(model,seed) for model in FULL_REGISTRY for seed in protocol['seed_list']}
+    if protocol['phase'] not in ('full', 'pretrained') or protocol['phase'] != args.phase:
+        raise RuntimeError('Test evaluation requires the matching completed training protocol')
+    expected={(model,seed) for model in registry(args.phase) for seed in protocol['seed_list']}
     completed={(p.parent.parent.name,int(p.parent.name.split('_')[1])) for p in (out/'runs').glob('*/seed_*/summary.json')}
     missing=expected-completed
-    if missing:raise RuntimeError(f'Missing {len(missing)} full runs: {sorted(missing)[:6]}')
+    if missing:raise RuntimeError(f'Missing {len(missing)} runs: {sorted(missing)[:6]}')
     if (out/'TEST_EVALUATION_COMPLETED.json').exists():
         print('Test already evaluated in this output root. Skipping to prevent re-evaluation.');return
     device=torch.device('cuda' if torch.cuda.is_available() else 'cpu')
